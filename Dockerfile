@@ -10,6 +10,7 @@ COPY src/ ./
 RUN dotnet publish App.csproj -c Release -o /app/publish --no-self-contained
 
 FROM ${RUNTIME_IMAGE} AS final
+#added apt-get update and upgrade to fix vulnerabilities in base image 
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV ASPNETCORE_URLS=http://+:8080
