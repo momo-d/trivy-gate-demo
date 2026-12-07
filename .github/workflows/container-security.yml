@@ -1,0 +1,115 @@
+name: container-security
+
+on:
+  pull_request:
+    paths: ["src/**", "Dockerfile", ".github/workflows/container-security.yml"]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-scan-publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write          # GHCR push (main only)
+      security-events: write   # SARIF to the Security tab
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ github.event.repository.name }}
+      ARCHIVE: /tmp/app.oci.tar
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262          # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # Build once. The image is written to an OCI archive, so the scanned
+      # bytes are the same bytes that get pushed later.
+      - name: Build image (OCI archive, not pushed)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8    # v6
+        with:
+          context: .
+          push: false
+          outputs: type=oci,dest=${{ env.ARCHIVE }}
+
+      # Gate: fails on HIGH/CRITICAL fixable CVEs
+      - name: Trivy gate
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1   # v0.35.0
+        with:
+          version: v0.69.3
+          input: ${{ env.ARCHIVE }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          trivyignores: .trivyignore
+
+      # Report: always produced, never fails the job
+      - name: Trivy SARIF report
+        if: always()
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1   # v0.35.0
+        with:
+          version: v0.69.3
+          input: ${{ env.ARCHIVE }}
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "0"
+          format: sarif
+          output: trivy.sarif
+
+      - name: Trivy JSON report
+        if: always()
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1   # v0.35.0
+        with:
+          version: v0.69.3
+          input: ${{ env.ARCHIVE }}
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "0"
+          format: json
+          output: trivy-report.json
+
+      - name: Upload SARIF to Security tab
+        if: always()
+        uses: github/codeql-action/upload-sarif@e0e3dcbcfb87d699a50135fa81515a2f98d6cb3a # v3.39.5
+        with:
+          sarif_file: trivy.sarif
+
+      - name: Triage summary
+        if: always()
+        run: |
+          {
+            echo "## Trivy scan: ${{ github.sha }}"
+            jq -r '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity)
+                   | .[] | "- \(.[0].Severity): \(length)"' trivy-report.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: always()
+        with:
+          name: trivy-report-${{ github.sha }}
+          path: trivy-report.json
+          retention-days: 30
+
+      # Publish: main only, after the gate passed. Push the archived image
+      # and record the digest that was scanned.
+      - name: Install skopeo
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9   # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push by digest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          skopeo copy "oci-archive:${ARCHIVE}" "docker://${IMAGE}:${{ github.sha }}"
+          DIGEST=$(skopeo inspect --format '{{.Digest}}' "docker://${IMAGE}:${{ github.sha }}")
+          skopeo copy "oci-archive:${ARCHIVE}" "docker://${IMAGE}:latest"
+          echo "## Published digest" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${IMAGE}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
