@@ -10,8 +10,10 @@ COPY src/ ./
 RUN dotnet publish App.csproj -c Release -o /app/publish --no-self-contained
 
 FROM ${RUNTIME_IMAGE} AS final
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV ASPNETCORE_URLS=http://+:8080
 EXPOSE 8080
 COPY --from=build /app/publish .
+USER app
 ENTRYPOINT ["dotnet", "App.dll"]
