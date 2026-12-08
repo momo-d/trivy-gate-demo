@@ -2,7 +2,6 @@ name: container-security
 
 on:
   pull_request:
-    paths: ["src/**", "Dockerfile", ".github/workflows/container-security.yml"]
   push:
     branches: [main]
 
